@@ -1,5 +1,6 @@
 import os
-import psycopg2
+from urllib.parse import urlparse
+import pg8000.native
 from flask import Flask, request, render_template_string, redirect, url_for
 
 app = Flask(__name__)
@@ -7,14 +8,21 @@ app = Flask(__name__)
 DATABASE_URL = os.environ.get("DATABASE_URL")
 
 def get_db_connection():
-    return psycopg2.connect(DATABASE_URL)
+    url = urlparse(DATABASE_URL)
+    return pg8000.native.Connection(
+        user=url.username,
+        password=url.password,
+        host=url.hostname,
+        port=url.port or 5432,
+        database=url.path.lstrip("/"),
+        ssl_context=True
+    )
 
 def init_db():
     if not DATABASE_URL:
         return
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("""
+    conn.run("""
         CREATE TABLE IF NOT EXISTS repair_requests (
             id SERIAL PRIMARY KEY,
             client_name VARCHAR(100) NOT NULL,
@@ -23,8 +31,6 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
-    conn.commit()
-    cur.close()
     conn.close()
 
 init_db()
@@ -92,10 +98,7 @@ HTML_TEMPLATE = """
 @app.route("/", methods=["GET"])
 def index():
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT id, client_name, device_model, problem_desc, created_at FROM repair_requests ORDER BY id DESC;")
-    records = cur.fetchall()
-    cur.close()
+    records = conn.run("SELECT id, client_name, device_model, problem_desc, created_at FROM repair_requests ORDER BY id DESC;")
     conn.close()
     return render_template_string(HTML_TEMPLATE, records=records)
 
@@ -106,13 +109,10 @@ def add_record():
     problem_desc = request.form.get("problem_desc")
 
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO repair_requests (client_name, device_model, problem_desc) VALUES (%s, %s, %s);",
-        (client_name, device_model, problem_desc)
+    conn.run(
+        "INSERT INTO repair_requests (client_name, device_model, problem_desc) VALUES (:name, :model, :desc);",
+        name=client_name, model=device_model, desc=problem_desc
     )
-    conn.commit()
-    cur.close()
     conn.close()
     return redirect(url_for("index"))
 
